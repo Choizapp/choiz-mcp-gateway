@@ -11,6 +11,10 @@ All admin access is over AWS SSM Session Manager. No SSH, no bastion, no VPN.
 
 The SSM user is `ssm-user`. The repo lives at `~/choiz-mcp-gateway`.
 
+If SSM itself is down (deploys fail, Session Manager will not connect), see
+[SSM agent offline](#ssm-agent-offline-deploys-fail-with-undeliverable) for the
+break-glass path and the known cause.
+
 ## Daily / weekly checks
 
 Nothing is strictly required, but if you want to peek:
@@ -189,6 +193,85 @@ To nuke a specific active token immediately: identify it in the Cloudflare KV da
 | `https://mcp.choiz.com.mx/` returns Cloudflare 1033 or similar | Tunnel is down | `sudo systemctl status cloudflared` |
 | MCP container keeps restarting | Usually bad credentials in env, or missing `--streamableHttpPath /` in supergateway command | `docker compose logs <name>_mcp` |
 | "upstream_unavailable" from gateway | MCP container is up but not listening on 8080, or gateway's `UPSTREAM_*` env var is wrong | Exec into gateway container and `curl http://<name>_mcp:8080` |
+| Deploy fails at the SSM step with empty output / `Undeliverable`; Fleet Manager says "Connection lost"; a reboot does not fix it | SSM agent (a snap) cannot start because snapd is masked or stopped | [SSM agent offline](#ssm-agent-offline-deploys-fail-with-undeliverable) below |
+
+## SSM agent offline (deploys fail with Undeliverable)
+
+**What it looks like.** `deploy-gateway.yml` fails at the SSM step with empty
+output; in the console the command is `Undeliverable`, Fleet Manager shows the
+instance as "Connection lost", and rebooting changes nothing. The MCPs keep
+serving traffic (the tunnel does not depend on SSM) — only admin and deploys
+are cut off.
+
+**Why (incident 2026-11-17 → 2026-12-02).** On this Ubuntu 24.04 AMI the SSM
+agent is the `amazon-ssm-agent` **snap** (unit
+`snap.amazon-ssm-agent.amazon-ssm-agent`), so it cannot start without snapd.
+`snapd.service` had been masked and disabled on the host (2026-04-27, origin
+unknown). That is harmless while the agent keeps running, but whenever snapd's
+"system key" changes (snapd itself upgraded — it went 2.73 → 2.76 on
+2026-07-22 — or a kernel/AppArmor change) `snap run` waits for snapd to
+regenerate the security profiles before starting the app. With snapd masked
+that never happens, so the first time the agent stopped (2026-11-17) it never
+came back: its journal repeats `error: timeout waiting for snap system profiles
+to get updated` and the restart counter climbs every ~12 s.
+
+**Getting a shell without SSM (break-glass).** There is no key pair and no
+inbound rule by design. Use EC2 Instance Connect over the VPN, and close it
+right after:
+
+```sh
+# 1. Temporary inbound rule: tcp/22 from the VPN server's PRIVATE IP only (/32).
+#    The VPN NATs its clients, so that is the source address the EC2 sees.
+aws ec2 authorize-security-group-ingress --group-id <gateway-sg> \
+  --ip-permissions 'IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=<vpn-server-ip>/32,Description="TEMP break-glass - remove after"}]'
+# 2. Push a throw-away key (valid 60 s) and connect while on the VPN.
+ssh-keygen -t ed25519 -N "" -f ./eic
+aws ec2-instance-connect send-ssh-public-key --instance-id <instance-id> \
+  --instance-os-user ubuntu --ssh-public-key file://eic.pub
+ssh -i ./eic ubuntu@<instance-private-ip>
+# 3. As soon as SSM is back: remove the rule and the key.
+aws ec2 revoke-security-group-ingress --group-id <gateway-sg> --security-group-rule-ids <sgr-id>
+rm -f ./eic ./eic.pub
+```
+
+**Diagnose** (wrap `snap` commands in `timeout`: they hang or fail while snapd is down):
+
+```sh
+systemctl status snap.amazon-ssm-agent.amazon-ssm-agent --no-pager
+journalctl -u snap.amazon-ssm-agent.amazon-ssm-agent -n 20 --no-pager
+systemctl show snapd.service -p LoadState     # "masked" = this incident
+```
+
+**Fix:**
+
+```sh
+sudo systemctl unmask snapd.service
+sudo systemctl enable --now snapd.socket snapd.service
+sudo snap wait system seed.loaded
+sudo snap refresh --hold        # see "Snap refreshes" below
+sudo systemctl restart snap.amazon-ssm-agent.amazon-ssm-agent
+```
+
+Then check that Fleet Manager shows the instance **Online** (or
+`aws ssm describe-instance-information --filters Key=InstanceIds,Values=<instance-id>
+--query 'InstanceInformationList[0].PingStatus'`), and re-run the failed deploy
+job (`gh run rerun <run-id> --failed`).
+
+**Rules for this host:**
+
+- Never mask or disable snapd: SSM dies at the next agent restart after any
+  snapd, kernel or AppArmor update (unattended-upgrades is on).
+- Snap auto-refresh is **held indefinitely** (`snap refresh --time` shows
+  `hold: forever`). That keeps the old behaviour (no automatic snap updates,
+  which restart the agent and can cut a deploy in flight). Holds only stop
+  *automatic* refreshes: update by hand in a quiet window with
+  `sudo snap refresh`, or undo with `sudo snap refresh --unhold`. When snapd
+  first came back on 2026-12-02 it refreshed the agent once
+  (3.3.4121.0 → 3.3.4793.0) before the hold took effect.
+- `host-snapshot` logs both `ssm_agent` (the snap unit) and `snapd` every
+  minute — check `/var/log/host-snapshot/` when SSM misbehaves. (Versions
+  installed before 2026-12-02 checked the deb unit and always logged
+  `inactive`; re-install per `host/host-snapshot/README.md`.)
 
 ## Backups
 
