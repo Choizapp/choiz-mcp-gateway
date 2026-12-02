@@ -28,7 +28,9 @@ After the next zombie event:
 - swap usage
 - TCP established connection count (canary for connection storms)
 - HTTP code from `tunnel.choiz.com.mx/healthz` from the host itself
-- systemctl status of cloudflared, docker, amazon-ssm-agent
+- systemctl status of cloudflared, docker, the SSM agent (the snap unit
+  `snap.amazon-ssm-agent.amazon-ssm-agent`, falling back to the deb unit
+  `amazon-ssm-agent`) and snapd
 - count of running containers
 - top 8 processes by RSS
 
@@ -49,8 +51,9 @@ Or via SSM from the run-ssm.yml workflow:
 gh workflow run "Ad-hoc SSM command" -F command='curl -fsSL https://raw.githubusercontent.com/Choizapp/choiz-mcp-gateway/master/host/host-snapshot/install.sh -o /tmp/install.sh && curl -fsSL https://raw.githubusercontent.com/Choizapp/choiz-mcp-gateway/master/host/host-snapshot/host-snapshot.sh -o /tmp/host-snapshot.sh && curl -fsSL https://raw.githubusercontent.com/Choizapp/choiz-mcp-gateway/master/host/host-snapshot/host-snapshot.service -o /tmp/host-snapshot.service && curl -fsSL https://raw.githubusercontent.com/Choizapp/choiz-mcp-gateway/master/host/host-snapshot/host-snapshot.timer -o /tmp/host-snapshot.timer && cd /tmp && bash install.sh'
 ```
 
-(easier: clone the repo on the EC2 and run the local copy — the deploy already
-keeps the repo at `/home/ssm-user/choiz-mcp-gateway`.)
+Note: the deploy only copies `compose.yml` into `/home/ssm-user/choiz-mcp-gateway`
+(checked 2026-12-02: there is no `host/` folder there), so the first option only
+works if you copied this folder to the EC2 yourself; otherwise use the second.
 
 ## Disable
 

@@ -23,6 +23,24 @@ Snapshot of where this project is and what's left to do. Update this file whenev
 - **CI/CD live** (deployed 2026-04-26). GitHub Actions builds ARM64 images → pushes to GHCR → SSM pushes `compose.yml` to EC2 + `docker compose pull && up -d`. EC2 no longer builds anything. See [CICD.md](CICD.md).
 - Pilot user: `sabruzzini@choiz.com.mx`.
 
+## SSM down 2026-11-17 → 2026-12-02 (RESOLVED)
+
+- **Impact:** no deploys and no Session Manager for 15 days; the MCPs kept serving
+  (tunnel and Worker unaffected). Surfaced when the Gmail deploy of #84/#85 failed
+  with `Undeliverable`; two reboots did not help.
+- **Cause:** the SSM agent is a snap and `snapd.service` was masked + disabled on the
+  host (since 2026-04-27, origin unknown), so after snapd's system key changed the
+  agent could never start again ("timeout waiting for snap system profiles").
+- **Fix (2026-12-02):** snapd unmasked and enabled, snap auto-refresh held, agent
+  restarted → Online (agent now 3.3.4793.0). Runbook, break-glass access and host
+  rules: [OPERATIONS.md → SSM agent offline](OPERATIONS.md#ssm-agent-offline-deploys-fail-with-undeliverable).
+- `host-snapshot` had been logging `ssm_agent: inactive` since install (it checked the
+  deb unit name); fixed to check the snap unit and log snapd. Needs a re-install on
+  the EC2 to take effect (`host/host-snapshot/README.md`).
+- **Open decision:** snaps on the host no longer update by themselves (`hold: forever`).
+  Either refresh by hand periodically (`sudo snap refresh`) or lift the hold and
+  accept agent restarts at random times.
+
 ## OUTAGE 2026-09-11 - MCP revision 2026-07-28 (fleet-wide, IN PROGRESS)
 
 **Symptom:** every `mcp.choiz.com.mx` connector returns "Connection closed" on every tool
