@@ -28,8 +28,6 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
-# Pin mcp to 1.25.0 to match the rest of the stack (warehouse / facebook /
-# instagram / ga4 / powerbi / tiktok-organic / dhl / viral-loops).
 # google-api-python-client ships the bundled gmail v1 discovery document, which
 # is what lets entrypoint.py build the client with static_discovery=True (no
 # network round-trip, no discovery cache on disk).
