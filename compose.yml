@@ -434,8 +434,8 @@ services:
     pids_limit: 100
     restart: unless-stopped
 
-  # Gmail MCP — READ-ONLY access to the shared inboxes. Custom FastMCP server
-  # (mcp/gmail/entrypoint.py) over the Gmail REST API.
+  # Gmail MCP — read + attachments + DRAFTS (never send) on the shared inboxes.
+  # Custom MCPServer (mcp/gmail/entrypoint.py) over the Gmail REST API.
   #
   # Multi-tenant per-brand pattern, same as facebook / instagram / ga4 / gsc /
   # powerbi: ONE image, one container per mailbox, differing only in env.
@@ -448,20 +448,25 @@ services:
   # (The image also supports several mailboxes in one container via
   # GMAIL_ACCOUNTS + account="both"; we deliberately do not deploy it that way.)
   #
-  # Auth: one OAuth refresh token PER MAILBOX, scope gmail.readonly. NOT a
-  # service account with domain-wide delegation — DWD would make a container
-  # able to read every mailbox in both domains (HR, legal, clinical); a
-  # per-mailbox token reads exactly one. Both mailboxes are in the SAME
-  # Workspace org, so one Internal OAuth client covers both and the two
-  # *_CLIENT_ID / *_CLIENT_SECRET pairs hold the same value on purpose. Mint
-  # with mcp/gmail/mint_token.py, signed in as each shared mailbox.
+  # Auth: one OAuth refresh token PER MAILBOX, scopes gmail.readonly +
+  # gmail.compose (drafts) since 2026-12-02. NOT a service account with
+  # domain-wide delegation — DWD would make a container able to read every
+  # mailbox in both domains (HR, legal, clinical); a per-mailbox token reads
+  # exactly one. Both mailboxes are in the SAME Workspace org, so one Internal
+  # OAuth client covers both and the two *_CLIENT_ID / *_CLIENT_SECRET pairs
+  # hold the same value on purpose. First mint with mcp/gmail/mint_token.py;
+  # re-mint in place on this host with /opt/reauth.py (docs/OPERATIONS.md).
   #
-  # No write kill-switch (unlike dhl's DHL_ALLOW_CREATE / sheets'
-  # SHEETS_ALLOW_WRITE) because there is nothing to gate: the granted scope is
-  # read-only and no write tools exist. That is load-bearing, not incidental —
-  # inbox content is attacker-controllable (anyone can email a shared inbox),
-  # so read-only is what bounds prompt injection to a bad answer instead of an
-  # action taken. Adding a write tool here means re-doing that threat model.
+  # Threat model: inbox content is attacker-controllable (anyone can email a
+  # shared inbox), so what the tools can DO bounds what a prompt injection can
+  # do. Reads and attachment text are always on. The only writes are
+  # create/update/delete of DRAFTS, behind the GMAIL_<KEY>_ALLOW_DRAFTS
+  # kill-switch (dhl / sheets pattern: off = the tools do not exist). A draft
+  # reaches nobody until a person presses Send in Gmail. gmail.compose WOULD
+  # allow sending at the API level; the entrypoint has no send path, and the
+  # image build fails if one is ever added (mcp/gmail/Dockerfile). Drafts the
+  # MCP did not create (no X-Choiz-Gmail-MCP header) are never edited/deleted.
+  # A read-only token keeps working: the draft tools just answer "re-mint".
   #
   # Access is additionally narrowed per slug by GMAIL_CHOIZ_ALLOWED_EMAILS /
   # GMAIL_TIMELESS_ALLOWED_EMAILS on the gateway (see the note in the gateway
@@ -469,9 +474,9 @@ services:
   # user read these inboxes. Separate lists so the two mailboxes can have
   # different readers.
   #
-  # mem_limit TIGHT 256m each (matches sheets / viral-loops): REST-only stack,
-  # no heavy SDK. Bodies are capped in the entrypoint, so a large mailbox does
-  # not translate into a large resident set.
+  # mem_limit 384m each (was 256m): attachment reading decodes PDFs and
+  # images in memory (pdfium + Pillow). Inputs are capped in the entrypoint
+  # (12 MB per attachment, a few pages rendered per call, one PDF at a time).
   gmail_choiz_mcp:
     image: ghcr.io/choizapp/choiz-mcp-gateway/gmail:${IMAGE_TAG:-latest}
     environment:
@@ -480,7 +485,10 @@ services:
       GMAIL_CHOIZ_CLIENT_ID: ${GMAIL_CHOIZ_CLIENT_ID:-}
       GMAIL_CHOIZ_CLIENT_SECRET: ${GMAIL_CHOIZ_CLIENT_SECRET:-}
       GMAIL_CHOIZ_REFRESH_TOKEN: ${GMAIL_CHOIZ_REFRESH_TOKEN:-}
-    mem_limit: 256m
+      # Draft write tools on/off. Default OFF (fail closed). Needs a token
+      # with gmail.compose; reauth.py sets it to true after re-minting.
+      GMAIL_ALLOW_DRAFTS: ${GMAIL_CHOIZ_ALLOW_DRAFTS:-false}
+    mem_limit: 384m
     pids_limit: 100
     restart: unless-stopped
 
@@ -492,6 +500,7 @@ services:
       GMAIL_TIMELESS_CLIENT_ID: ${GMAIL_TIMELESS_CLIENT_ID:-}
       GMAIL_TIMELESS_CLIENT_SECRET: ${GMAIL_TIMELESS_CLIENT_SECRET:-}
       GMAIL_TIMELESS_REFRESH_TOKEN: ${GMAIL_TIMELESS_REFRESH_TOKEN:-}
-    mem_limit: 256m
+      GMAIL_ALLOW_DRAFTS: ${GMAIL_TIMELESS_ALLOW_DRAFTS:-false}
+    mem_limit: 384m
     pids_limit: 100
     restart: unless-stopped

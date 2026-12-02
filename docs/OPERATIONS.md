@@ -122,6 +122,57 @@ Connected users keep working until their next `/authorize` round-trip (they hold
 
 Same pattern — edit `.env` on the EC2, `docker compose up -d`. Only `warehouse_mcp` needs restarting.
 
+### Gmail: re-authorize a mailbox (turn drafts on, rotate, or roll back)
+
+The gmail containers hold one refresh token per shared mailbox. Re-mint it
+**on the EC2** with `/opt/reauth.py` (shipped in the gmail image, stdlib only):
+the client secret stays in `.env` and the new token is written straight back
+into `.env`, so neither is ever copied to a laptop, the clipboard or a chat.
+Do NOT use `run-ssm.yml` for this — it is interactive, and that workflow's
+inputs are visible in the Actions log.
+
+You need: a Session Manager shell on the EC2, and a browser where you can sign
+in **as the shared mailbox** (`hola@choiz.com.mx` → `--account choiz`,
+`hi@gotimeless.ai` → `--account timeless`). A private window avoids picking up
+your own Google session.
+
+```bash
+cd /home/ssm-user/choiz-mcp-gateway
+sudo docker compose run --rm -it --no-deps -v "$PWD:/work" \
+    --entrypoint python gmail_timeless_mcp /opt/reauth.py --account timeless
+```
+
+1. It prints a Google URL. Open it signed in as the shared mailbox, tick every
+   permission ("read" and "manage drafts"), approve.
+2. The browser lands on `http://localhost:8765/?...` and says it cannot connect.
+   Expected. Copy the whole address and paste it at the prompt.
+3. The script refuses to write anything if you signed in as someone else or a
+   permission was unticked. On success it backs up `.env` to
+   `.env.bak-<timestamp>` (holds the OLD token), replaces
+   `GMAIL_<KEY>_REFRESH_TOKEN`, and sets `GMAIL_<KEY>_ALLOW_DRAFTS=true`.
+4. Apply: `sudo docker compose up -d gmail_timeless_mcp`, then
+   `sudo docker compose logs --tail 20 gmail_timeless_mcp` should show
+   `drafts=on` and the account's scopes including `gmail.compose`.
+
+Repeat with `gmail_choiz_mcp ... --account choiz`.
+
+**Rollback, from lightest to heaviest:**
+
+- Drafts off, keep the token: set `GMAIL_<KEY>_ALLOW_DRAFTS=false` in `.env`,
+  `sudo docker compose up -d gmail_<key>_mcp`. The draft tools disappear;
+  reads and attachments keep working.
+- Back to the previous token: `sudo cp .env.bak-<timestamp> .env` and
+  `up -d` (the old read-only token stays valid; minting a new one does not
+  revoke it).
+- Read-only token for good: run the same command with `--readonly`.
+- Code: revert the commit on master; CI rebuilds `gmail:latest` from the old
+  code and redeploys. (`IMAGE_TAG` in `.env` is global to every service in
+  compose.yml, so pinning it to an old sha only works if every image was built
+  at that sha — prefer the revert.)
+
+To revoke the MCP's access to a mailbox entirely: signed in as that mailbox,
+myaccount.google.com → Security → Third-party apps → remove the app.
+
 ## Revoking a user
 
 Remove them from Google Workspace (or from the `choiz.com.mx` group that can sign in). The next time they try to auth, Google rejects them; the Worker never mints a token for a non-`@choiz.com.mx` email. Their existing bearer token keeps working until it expires or is manually purged from KV.

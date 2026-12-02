@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """Mint a long-lived Gmail refresh token for ONE shared mailbox.
 
+Scopes: gmail.readonly + gmail.compose (drafts) since 2026-12-02; --readonly
+mints a read-only token instead (the rollback path). gmail.compose would also
+let a client SEND; the MCP has no code path that sends and its Docker build
+fails if one appears (see mcp/gmail/Dockerfile).
+
+To RE-mint an existing mailbox without copying its client secret or the new
+token anywhere, prefer reauth.py, which runs inside the gmail image on the EC2
+and edits the .env in place (see docs/OPERATIONS.md).
+
 Operator tool — runs on your laptop, NOT inside the container (it opens a
 browser). It is deliberately not COPYed into the image.
 
@@ -36,12 +45,18 @@ from __future__ import annotations
 import argparse
 import sys
 
-SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
+READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose"
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Mint a Gmail readonly refresh token for one shared mailbox.",
+        description="Mint a Gmail refresh token (read + drafts) for one shared mailbox.",
+    )
+    parser.add_argument(
+        "--readonly",
+        action="store_true",
+        help="mint a read-only token (no drafts) -- the rollback path",
     )
     parser.add_argument(
         "--account",
@@ -66,8 +81,9 @@ def parse_args() -> argparse.Namespace:
 def build_flow(args: argparse.Namespace):
     from google_auth_oauthlib.flow import InstalledAppFlow
 
+    scopes = [READONLY_SCOPE] if args.readonly else [READONLY_SCOPE, COMPOSE_SCOPE]
     if args.client_secrets:
-        return InstalledAppFlow.from_client_secrets_file(args.client_secrets, SCOPES)
+        return InstalledAppFlow.from_client_secrets_file(args.client_secrets, scopes)
     if args.client_id and args.client_secret:
         config = {
             "installed": {
@@ -77,7 +93,7 @@ def build_flow(args: argparse.Namespace):
                 "token_uri": "https://oauth2.googleapis.com/token",
             }
         }
-        return InstalledAppFlow.from_client_config(config, SCOPES)
+        return InstalledAppFlow.from_client_config(config, scopes)
     sys.exit("need either --client-secrets, or both --client-id and --client-secret")
 
 
@@ -87,7 +103,11 @@ def main() -> int:
     flow = build_flow(args)
 
     print(f"\nA browser will open. Sign in as the {key.upper()} shared mailbox")
-    print("(NOT your personal account) and approve read-only Gmail access.\n")
+    if args.readonly:
+        print("(NOT your personal account) and approve read-only Gmail access.\n")
+    else:
+        print("(NOT your personal account) and approve reading mail + managing drafts.")
+        print("The MCP never sends; a person sends drafts from Gmail.\n")
 
     # access_type=offline is what returns a refresh_token at all;
     # prompt=consent forces a fresh one even if this client was authorized
@@ -126,8 +146,9 @@ def main() -> int:
     print(f"GMAIL_{upper}_CLIENT_SECRET={creds.client_secret}")
     print(f"GMAIL_{upper}_REFRESH_TOKEN={creds.refresh_token}")
     print(
-        f"\nThen make sure GMAIL_ACCOUNTS lists '{key}', add the operator's "
-        "address to GMAIL_ALLOWED_EMAILS, and restart the stack."
+        f"\nThen make sure GMAIL_{upper}_ALLOWED_EMAILS covers the operators, set "
+        f"GMAIL_{upper}_ALLOW_DRAFTS=true if drafts should be on, and run "
+        f"`docker compose up -d gmail_{key}_mcp`."
     )
     return 0
 
