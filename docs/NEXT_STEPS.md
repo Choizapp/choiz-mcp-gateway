@@ -276,7 +276,8 @@ Not blocking, but worth doing eventually:
 
 ### 5. Gmail MCP — scaffolded 2026-08-24, NOT yet active
 
-Read-only access to the two shared inboxes (`hola@choiz.com.mx`,
+(Since 2026-12-02 also attachment contents and drafts — see "Write surface"
+below.) Read access to the two shared inboxes (`hola@choiz.com.mx`,
 `hi@gotimeless.ai`) at one slug per mailbox: `/mcp/gmail-choiz` and
 `/mcp/gmail-timeless`, one claude.ai connector each. Code, compose service, CI job
 and env template are in; what is missing is Google-console work that cannot be
@@ -332,13 +333,32 @@ any employee who learns the URL read them. Fails closed: empty env ⇒ 403 for
 everyone plus a boot warning. Two independent lists so the mailboxes can have
 different readers. The mechanism is reusable for any future sensitive slug.
 
-**No write surface, and that is load-bearing.** Scope is `gmail.readonly`; there
-are no send/reply/label/trash tools and no attachment download, so unlike
-`dhl`/`sheets` there is no kill-switch to flip. A shared inbox is
-attacker-controllable content — anyone can email `hola@` text engineered to read
-as instructions — and read-only is what bounds that to a bad answer rather than
-an action taken on the attacker's behalf. Adding a write tool here means redoing
-that threat model first.
+**Write surface: drafts only, never send (2026-12-02).** The original design was
+read-only. A shared inbox is attacker-controllable content — anyone can email
+`hola@` text engineered to read as instructions — so what the tools can *do* is
+what bounds a prompt injection. The threat model was redone when attachments
+and drafts were added:
+
+- `read_attachment` returns attachment contents as text (PDF text layer, DOCX,
+  plain text) or, for photos and scanned PDFs, as a few small JPEGs under a byte
+  budget. Read-only; needs only `gmail.readonly`. Attachments are addressed by
+  MIME `part_id` because Gmail's `attachmentId` is not stable between fetches.
+- `create_draft` / `update_draft` / `delete_draft` need `gmail.compose` AND
+  `GMAIL_<KEY>_ALLOW_DRAFTS=true` (dhl/sheets kill-switch pattern: off ⇒ the
+  tools are removed at import). Replies thread correctly (`threadId` plus
+  `In-Reply-To`/`References`). Drafts carry an `X-Choiz-Gmail-MCP: draft` header
+  and the MCP refuses to edit or delete any draft without it, so a person's
+  hand-written drafts are never touched.
+- **No send.** `gmail.compose` would technically allow `drafts.send` /
+  `messages.send`; there is no tool for it, and the Dockerfile fails the build
+  if `entrypoint.py` ever contains a send/insert/import call. The worst an
+  injection can do is leave a draft that a person reads before pressing Send.
+  Adding a send tool means redoing this threat model again, and only on an
+  explicit ask.
+- Token scopes are read live from Google's tokeninfo, and credentials refresh
+  without a `scope` parameter, so an old read-only token keeps serving reads
+  and the draft tools just answer "re-mint with gmail.compose". Re-minting is
+  `/opt/reauth.py` on the EC2 (docs/OPERATIONS.md).
 
 **To activate:**
 
